@@ -23,15 +23,25 @@ export const Route = createRootRoute({
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Mr. Cisco — Executive Agent Platform" },
-      { name: "description", content: "Your AI executive assistant for inbox, calendar, tasks, and reading insights." },
-      { name: "theme-color", content: "#1a0d2e" },
-      { property: "og:title", content: "Mr. Cisco — Executive Agent" },
-      { property: "og:description", content: "A personal operating system for productivity, finance, and planning." },
+      { name: "viewport", content: "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" },
+      { title: "Mr. Cisco — Executive AI Platform" },
+      { name: "description", content: "Your AI executive assistant for WhatsApp, tasks, and executive workflows." },
+      { name: "theme-color", content: "#090d16" },
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
+      { name: "apple-mobile-web-app-title", content: "Mr. Cisco" },
+      { property: "og:title", content: "Mr. Cisco — Executive AI Platform" },
+      { property: "og:description", content: "Your AI executive assistant for WhatsApp, tasks, and executive workflows." },
       { property: "og:type", content: "website" },
+      { property: "og:image", content: "/icon-512.png" }
     ],
-    links: [{ rel: "stylesheet", href: appCss }],
+    links: [
+      { rel: "stylesheet", href: appCss },
+      { rel: "manifest", href: "/manifest.json" },
+      { rel: "icon", type: "image/png", href: "/icon-192.png" },
+      { rel: "apple-touch-icon", href: "/icon-512.png" }
+    ],
   }),
   shellComponent: RootShell,
   component: () => <Outlet />,
@@ -47,6 +57,17 @@ function RootShell({ children }: { children: React.ReactNode }) {
       <body>
         {children}
         <Toaster theme="dark" position="top-right" />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              if ('serviceWorker' in navigator) {
+                window.addEventListener('load', () => {
+                  navigator.serviceWorker.register('/sw.js').catch(() => {});
+                });
+              }
+            `,
+          }}
+        />
         <Scripts />
       </body>
     </html>
