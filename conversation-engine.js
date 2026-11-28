@@ -309,7 +309,6 @@ HOW TO WRITE:
 - Read what they just said and respond to THAT specifically.
 - Never repeat the same phrase you used in a previous message.
 - Language: ${detectedLanguage}.`;
-${businessKnowledge}`;
 }
 
 /**
