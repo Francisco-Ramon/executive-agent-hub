@@ -242,6 +242,108 @@ async function initBaileysClient(userId) {
   });
 
   const processedMsgIds = new Set();
+  const pendingReplyBuffers = new Map();
+  const REPLY_DELAY_MS = Math.min(20000, Math.max(10000, Number(process.env.WA_REPLY_DELAY_MS || 12000)));
+
+  async function processBatchedReply({ fromJid, fromPhone, contactName, conversationId, bufferedMessages }) {
+    try {
+      const combinedBody = bufferedMessages.map((m) => m.trim()).filter(Boolean).join('\n');
+      if (!combinedBody) return;
+
+      await sock.sendPresenceUpdate('composing', fromJid).catch(() => {});
+
+      const { data: profile } = await supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle();
+      const ownerName = profile?.display_name || 'Francisco';
+
+      const { data: history } = await supabase.from('chat_messages').select('role, content').eq('conversation_id', conversationId).order('created_at', { ascending: true }).limit(50);
+      const formattedMessages = (history ?? []).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content }));
+      const detectedLanguage = detectLanguage(combinedBody);
+
+      // Check if this is the first assistant message in this conversation
+      const assistantMsgCount = (history ?? []).filter((h) => h.role === 'assistant').length;
+      const isFirstAssistantReply = assistantMsgCount === 0;
+
+      // Stage 1: Extract Working Memory & Topic Context
+      const workingMemory = extractWorkingMemory(formattedMessages, combinedBody);
+
+      // Stage 2: Intent Classification & Contextual Short-Message Resolution
+      const intentData = classifyIntent(combinedBody, workingMemory, formattedMessages);
+      console.log(`🧠 [User ${userId}] Batched (${bufferedMessages.length} msg) | Intent: ${intentData.intent} | Topic: ${workingMemory.currentTopic} | Mood: ${workingMemory.userMood}`);
+
+      const { data: kbPref } = await supabase.from('preferences').select('value').eq('user_id', userId).eq('key', 'business_knowledge_base').maybeSingle();
+      const kb = kbPref?.value;
+      const businessKnowledge = kb ? `\n=== BUSINESS KNOWLEDGE BASE ===\nCompany Name: ${kb.companyName || ownerName}\nAI Tone: ${kb.persona || 'Friendly & Professional'}\nServices: ${kb.description || ''}\nFAQs & Pricing:\n${kb.faqs || ''}\n=================================\n` : '';
+
+      // Stage 3: Build Cognitive System Prompt
+      const cognitiveSystemPrompt = buildCognitivePrompt({
+        detectedLanguage,
+        isFirstAssistantReply,
+        contactName: contactName || fromPhone,
+        workingMemory,
+        intentData,
+        businessKnowledge,
+        ownerName
+      });
+
+      // Remove the trailing buffered user messages already stored in Supabase so we send them once as a coherent combined turn
+      let cutIndex = formattedMessages.length;
+      let remainingToStrip = bufferedMessages.length;
+      while (cutIndex > 0 && remainingToStrip > 0 && formattedMessages[cutIndex - 1].role === 'user') {
+        cutIndex--;
+        remainingToStrip--;
+      }
+      const historyWithoutCurrent = formattedMessages.slice(0, cutIndex);
+      const messagesForAI = [...historyWithoutCurrent.slice(-14), { role: 'user', content: combinedBody }];
+
+      // Stage 4: Multi-Model Orchestration with Failover
+      const groqKey = process.env.GROQ_API_KEY;
+      const executionResult = await executeMultiModelCall(
+        [{ role: 'system', content: cognitiveSystemPrompt }, ...messagesForAI],
+        groqKey
+      );
+
+      let candidateReply = executionResult?.text || null;
+
+      // Stage 5: Response Quality Critic & Safety Validator
+      const recentAssistantMessages = formattedMessages
+        .filter((m) => m.role === 'assistant')
+        .slice(-3)
+        .map((m) => m.content);
+
+      const validation = validateResponse(candidateReply, intentData, workingMemory, recentAssistantMessages);
+      let finalReply;
+
+      if (validation.valid) {
+        finalReply = validation.text;
+      } else {
+        console.warn(`⚠️ Candidate response rejected: ${validation.reason}. Generating targeted correction...`);
+        const correctionPrompt = `${cognitiveSystemPrompt}\n\nCORRECTION REQUIRED: Your previous attempt was rejected because: "${validation.reason}". Provide a natural, direct, context-aware 1-2 sentence response without any canned phrases.`;
+        const correctedResult = await executeMultiModelCall(
+          [{ role: 'system', content: correctionPrompt }, ...messagesForAI],
+          groqKey,
+          ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b']
+        );
+        if (correctedResult?.text) {
+          finalReply = correctedResult.text;
+        } else {
+          finalReply = getIntelligentFallback(intentData, workingMemory, isFirstAssistantReply, ownerName);
+        }
+      }
+
+      await delay(1500);
+      await sock.sendPresenceUpdate('paused', fromJid).catch(() => {});
+
+      await supabase.from('chat_messages').insert({
+        user_id: userId, conversation_id: conversationId, role: 'assistant', content: finalReply, channel: 'whatsapp', metadata: { whatsapp_phone: fromPhone, whatsapp_jid: fromJid }
+      });
+      await supabase.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', conversationId);
+
+      await sock.sendMessage(fromJid, { text: finalReply });
+      console.log(`📨 [User ${userId}] Sent WhatsApp reply to ${fromPhone}: ${finalReply}`);
+    } catch (err) {
+      console.error('Error processing batched reply:', err);
+    }
+  }
 
   sock.ev.on('messages.upsert', async (m) => {
     if (m.type !== 'notify') return;
@@ -314,85 +416,35 @@ async function initBaileysClient(userId) {
           continue;
         }
 
-        const { data: profile } = await supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle();
-        const ownerName = profile?.display_name || 'Francisco';
-
-        const { data: history } = await supabase.from('chat_messages').select('role, content').eq('conversation_id', conversationId).order('created_at', { ascending: true }).limit(50);
-        const formattedMessages = (history ?? []).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content }));
-        const detectedLanguage = detectLanguage(body);
-
-        // Check if this is the first assistant message in this conversation
-        const assistantMsgCount = (history ?? []).filter((h) => h.role === 'assistant').length;
-        const isFirstAssistantReply = assistantMsgCount === 0;
-
-        // Stage 1: Extract Working Memory & Topic Context
-        const workingMemory = extractWorkingMemory(formattedMessages, body);
-
-        // Stage 2: Intent Classification & Contextual Short-Message Resolution
-        const intentData = classifyIntent(body, workingMemory, formattedMessages);
-        console.log(`🧠 [User ${userId}] Intent: ${intentData.intent} | Topic: ${workingMemory.currentTopic} | Mood: ${workingMemory.userMood}`);
-
-        const { data: kbPref } = await supabase.from('preferences').select('value').eq('user_id', userId).eq('key', 'business_knowledge_base').maybeSingle();
-        const kb = kbPref?.value;
-        const businessKnowledge = kb ? `\n=== BUSINESS KNOWLEDGE BASE ===\nCompany Name: ${kb.companyName || ownerName}\nAI Tone: ${kb.persona || 'Friendly & Professional'}\nServices: ${kb.description || ''}\nFAQs & Pricing:\n${kb.faqs || ''}\n=================================\n` : '';
-
-        // Stage 3: Build Cognitive System Prompt
-        const cognitiveSystemPrompt = buildCognitivePrompt({
-          detectedLanguage,
-          isFirstAssistantReply,
-          contactName: contactName || fromPhone,
-          workingMemory,
-          intentData,
-          businessKnowledge,
-          ownerName
-        });
-
-        const currentMsg = body.trim();
-        const historyWithoutCurrent = formattedMessages.filter((h, i) => !(i === formattedMessages.length - 1 && h.role === 'user' && h.content === currentMsg));
-        const messagesForAI = [...historyWithoutCurrent.slice(-14), { role: 'user', content: currentMsg }];
-
-        // Stage 4: Multi-Model Orchestration with Failover
-        const groqKey = process.env.GROQ_API_KEY;
-        const executionResult = await executeMultiModelCall(
-          [{ role: 'system', content: cognitiveSystemPrompt }, ...messagesForAI],
-          groqKey
-        );
-
-        let candidateReply = executionResult?.text || null;
-
-        // Stage 5: Response Quality Critic & Safety Validator
-        const recentAssistantMessages = formattedMessages
-          .filter(m => m.role === 'assistant')
-          .slice(-3)
-          .map(m => m.content);
-
-        const validation = validateResponse(candidateReply, intentData, workingMemory, recentAssistantMessages);
-        let finalReply;
-
-        if (validation.valid) {
-          finalReply = validation.text;
-        } else {
-          console.warn(`⚠️ Candidate response rejected: ${validation.reason}. Generating targeted correction...`);
-          const correctionPrompt = `${cognitiveSystemPrompt}\n\nCORRECTION REQUIRED: Your previous attempt was rejected because: "${validation.reason}". Provide a natural, direct, context-aware 1-2 sentence response without any canned phrases.`;
-          const correctedResult = await executeMultiModelCall(
-            [{ role: 'system', content: correctionPrompt }, ...messagesForAI],
-            groqKey,
-            ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b']
-          );
-          if (correctedResult?.text) {
-            finalReply = correctedResult.text;
-          } else {
-            finalReply = getIntelligentFallback(intentData, workingMemory, isFirstAssistantReply, ownerName);
-          }
+        // Debounce & batch incoming messages for 12s (10-20s window) so rapid follow-ups are understood together
+        const bufferKey = `${userId}:${fromJid}`;
+        const existingBuffer = pendingReplyBuffers.get(bufferKey);
+        if (existingBuffer?.timer) {
+          clearTimeout(existingBuffer.timer);
         }
 
-        await supabase.from('chat_messages').insert({
-          user_id: userId, conversation_id: conversationId, role: 'assistant', content: finalReply, channel: 'whatsapp', metadata: { whatsapp_phone: fromPhone, whatsapp_jid: fromJid }
-        });
-        await supabase.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', conversationId);
+        const messages = existingBuffer ? [...existingBuffer.messages, body] : [body];
+        console.log(`⏳ [User ${userId}] Waiting ${REPLY_DELAY_MS / 1000}s to understand full message from ${fromPhone} (${messages.length} queued)...`);
 
-        await sock.sendMessage(fromJid, { text: finalReply });
-        console.log(`📨 [User ${userId}] Sent WhatsApp reply to ${fromPhone}: ${finalReply}`);
+        const timer = setTimeout(async () => {
+          const entry = pendingReplyBuffers.get(bufferKey);
+          if (!entry) return;
+          pendingReplyBuffers.delete(bufferKey);
+          await processBatchedReply({
+            fromJid,
+            fromPhone,
+            contactName: entry.contactName,
+            conversationId: entry.conversationId,
+            bufferedMessages: entry.messages
+          });
+        }, REPLY_DELAY_MS);
+
+        pendingReplyBuffers.set(bufferKey, {
+          timer,
+          messages,
+          contactName,
+          conversationId
+        });
       } catch (err) {
         console.error('Error handling message:', err);
       }
