@@ -245,8 +245,8 @@ async function initBaileysClient(userId) {
 
   const processedMsgIds = new Set();
   const pendingReplyBuffers = new Map();
-  const FAST_DEBOUNCE_MS = Number(process.env.WA_FAST_DEBOUNCE_MS || 1600);
-  const FRAGMENT_DEBOUNCE_MS = Number(process.env.WA_FRAGMENT_DEBOUNCE_MS || 2800);
+  const FAST_DEBOUNCE_MS = Number(process.env.WA_FAST_DEBOUNCE_MS || 800);
+  const FRAGMENT_DEBOUNCE_MS = Number(process.env.WA_FRAGMENT_DEBOUNCE_MS || 1500);
 
   // 60s in-memory TTL cache per user for low-latency repeated lookups
   const userContextCache = new Map();
@@ -471,7 +471,7 @@ async function initBaileysClient(userId) {
           continue;
         }
 
-        // Adaptive debounce: short incomplete fragments wait ~2.8s, complete thoughts ~1.6s
+        // Adaptive debounce: short incomplete fragments wait ~1.5s, complete thoughts ~0.8s
         const bufferKey = `${userId}:${fromJid}`;
         const existingBuffer = pendingReplyBuffers.get(bufferKey);
         if (existingBuffer?.timer) {
