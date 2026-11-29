@@ -4,8 +4,10 @@ import {
   INTENT_TYPES,
   extractWorkingMemory,
   classifyIntent,
+  needsTools,
   buildCognitivePrompt,
   executeMultiModelCall,
+  executeCognitiveTurn,
   validateResponse,
   getIntelligentFallback
 } from './conversation-engine.js';
@@ -243,36 +245,79 @@ async function initBaileysClient(userId) {
 
   const processedMsgIds = new Set();
   const pendingReplyBuffers = new Map();
-  const REPLY_DELAY_MS = Math.min(20000, Math.max(10000, Number(process.env.WA_REPLY_DELAY_MS || 12000)));
+  const FAST_DEBOUNCE_MS = Number(process.env.WA_FAST_DEBOUNCE_MS || 1600);
+  const FRAGMENT_DEBOUNCE_MS = Number(process.env.WA_FRAGMENT_DEBOUNCE_MS || 2800);
 
-  async function processBatchedReply({ fromJid, fromPhone, contactName, conversationId, bufferedMessages }) {
+  // 60s in-memory TTL cache per user for low-latency repeated lookups
+  const userContextCache = new Map();
+  const CACHE_TTL_MS = 60_000;
+
+  async function getCachedUserContext() {
+    const cached = userContextCache.get(userId);
+    if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+      return cached;
+    }
+    const [{ data: profile }, { data: kbPref }, { data: globalPref }, { data: activeTasks }] = await Promise.all([
+      supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle(),
+      supabase.from('preferences').select('value').eq('user_id', userId).eq('key', 'business_knowledge_base').maybeSingle(),
+      supabase.from('preferences').select('value').eq('user_id', userId).eq('key', 'wa_global_auto_reply_disabled').maybeSingle(),
+      supabase.from('tasks').select('title, priority, status').eq('user_id', userId).neq('status', 'completed').order('created_at', { ascending: false }).limit(5)
+    ]);
+    const entry = {
+      ts: Date.now(),
+      ownerName: profile?.display_name || 'Francisco',
+      kb: kbPref?.value || null,
+      globalDisabled: Boolean(globalPref && (globalPref.value === true || globalPref.value?.disabled === true)),
+      activeTasks: activeTasks || []
+    };
+    userContextCache.set(userId, entry);
+    return entry;
+  }
+
+  async function processBatchedReply({ fromJid, fromPhone, contactName, conversationId, bufferedMessages, enqueuedAt }) {
+    const startTs = Date.now();
     try {
       const combinedBody = bufferedMessages.map((m) => m.trim()).filter(Boolean).join('\n');
       if (!combinedBody) return;
 
-      await sock.sendPresenceUpdate('composing', fromJid).catch(() => {});
+      // Fire typing indicator without blocking DB fetch
+      sock.sendPresenceUpdate('composing', fromJid).catch(() => {});
 
-      const { data: profile } = await supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle();
-      const ownerName = profile?.display_name || 'Francisco';
+      const dbStart = Date.now();
+      // Parallelize user context (cached 60s) + most recent 20 messages (DESC + reverse!)
+      const [userCtx, { data: recentHistoryDesc }] = await Promise.all([
+        getCachedUserContext(),
+        supabase
+          .from('chat_messages')
+          .select('role, content')
+          .eq('conversation_id', conversationId)
+          .order('created_at', { ascending: false })
+          .limit(20)
+      ]);
+      const dbMs = Date.now() - dbStart;
 
-      const { data: history } = await supabase.from('chat_messages').select('role, content').eq('conversation_id', conversationId).order('created_at', { ascending: true }).limit(50);
-      const formattedMessages = (history ?? []).map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content }));
+      const ownerName = userCtx.ownerName;
+      const kb = userCtx.kb;
+      const formattedMessages = (recentHistoryDesc ?? [])
+        .reverse()
+        .map((h) => ({ role: h.role === 'assistant' ? 'assistant' : 'user', content: h.content }));
       const detectedLanguage = detectLanguage(combinedBody);
 
-      // Check if this is the first assistant message in this conversation
-      const assistantMsgCount = (history ?? []).filter((h) => h.role === 'assistant').length;
+      const assistantMsgCount = formattedMessages.filter((h) => h.role === 'assistant').length;
       const isFirstAssistantReply = assistantMsgCount === 0;
 
-      // Stage 1: Extract Working Memory & Topic Context
+      // Stage 1 & 2: Working Memory, Intent & Smart Tool Routing
       const workingMemory = extractWorkingMemory(formattedMessages, combinedBody);
-
-      // Stage 2: Intent Classification & Contextual Short-Message Resolution
       const intentData = classifyIntent(combinedBody, workingMemory, formattedMessages);
-      console.log(`🧠 [User ${userId}] Batched (${bufferedMessages.length} msg) | Intent: ${intentData.intent} | Topic: ${workingMemory.currentTopic} | Mood: ${workingMemory.userMood}`);
+      const useTools = needsTools(combinedBody, workingMemory, intentData);
 
-      const { data: kbPref } = await supabase.from('preferences').select('value').eq('user_id', userId).eq('key', 'business_knowledge_base').maybeSingle();
-      const kb = kbPref?.value;
-      const businessKnowledge = kb ? `\n=== BUSINESS KNOWLEDGE BASE ===\nCompany Name: ${kb.companyName || ownerName}\nAI Tone: ${kb.persona || 'Friendly & Professional'}\nServices: ${kb.description || ''}\nFAQs & Pricing:\n${kb.faqs || ''}\n=================================\n` : '';
+      const businessKnowledge = kb
+        ? `\n=== BUSINESS KNOWLEDGE BASE ===\nCompany: ${kb.companyName || ownerName}\nTone: ${kb.persona || 'Friendly & Professional'}\nServices: ${kb.description || ''}\nFAQs & Pricing:\n${kb.faqs || ''}\n=================================\n`
+        : '';
+
+      const longTermMemory = userCtx.activeTasks.length > 0
+        ? `\nACTIVE TASKS FOR ${ownerName.toUpperCase()}:\n${userCtx.activeTasks.map((t) => `- [${t.priority}] ${t.title} (${t.status})`).join('\n')}\n`
+        : '';
 
       // Stage 3: Build Cognitive System Prompt
       const cognitiveSystemPrompt = buildCognitivePrompt({
@@ -282,10 +327,12 @@ async function initBaileysClient(userId) {
         workingMemory,
         intentData,
         businessKnowledge,
-        ownerName
+        longTermMemory,
+        ownerName,
+        toolsEnabled: useTools
       });
 
-      // Remove the trailing buffered user messages already stored in Supabase so we send them once as a coherent combined turn
+      // Strip trailing buffered user messages already saved in Supabase so they are sent once cleanly
       let cutIndex = formattedMessages.length;
       let remainingToStrip = bufferedMessages.length;
       while (cutIndex > 0 && remainingToStrip > 0 && formattedMessages[cutIndex - 1].role === 'user') {
@@ -293,14 +340,20 @@ async function initBaileysClient(userId) {
         remainingToStrip--;
       }
       const historyWithoutCurrent = formattedMessages.slice(0, cutIndex);
-      const messagesForAI = [...historyWithoutCurrent.slice(-14), { role: 'user', content: combinedBody }];
+      const messagesForAI = [...historyWithoutCurrent.slice(-12), { role: 'user', content: combinedBody }];
 
-      // Stage 4: Multi-Model Orchestration with Failover
+      // Stage 4: Fast Direct Path OR Tool-Calling Think-Search-Verify Loop
+      const aiStart = Date.now();
       const groqKey = process.env.GROQ_API_KEY;
-      const executionResult = await executeMultiModelCall(
-        [{ role: 'system', content: cognitiveSystemPrompt }, ...messagesForAI],
-        groqKey
-      );
+      const executionResult = await executeCognitiveTurn({
+        systemPrompt: cognitiveSystemPrompt,
+        messages: messagesForAI,
+        groqKey,
+        supabase,
+        userId,
+        useTools
+      });
+      const aiMs = Date.now() - aiStart;
 
       let candidateReply = executionResult?.text || null;
 
@@ -317,29 +370,30 @@ async function initBaileysClient(userId) {
         finalReply = validation.text;
       } else {
         console.warn(`⚠️ Candidate response rejected: ${validation.reason}. Generating targeted correction...`);
-        const correctionPrompt = `${cognitiveSystemPrompt}\n\nCORRECTION REQUIRED: Your previous attempt was rejected because: "${validation.reason}". Provide a natural, direct, context-aware 1-2 sentence response without any canned phrases.`;
+        const correctionPrompt = `${cognitiveSystemPrompt}\n\nCORRECTION REQUIRED: Your previous attempt was rejected because: "${validation.reason}". Provide a natural, direct, context-aware 1-3 sentence response without any canned phrases.`;
         const correctedResult = await executeMultiModelCall(
           [{ role: 'system', content: correctionPrompt }, ...messagesForAI],
           groqKey,
           ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b']
         );
-        if (correctedResult?.text) {
-          finalReply = correctedResult.text;
-        } else {
-          finalReply = getIntelligentFallback(intentData, workingMemory, isFirstAssistantReply, ownerName);
-        }
+        finalReply = correctedResult?.text || getIntelligentFallback(intentData, workingMemory, isFirstAssistantReply, ownerName);
       }
 
-      await delay(1500);
+      // Send WhatsApp reply IMMEDIATELY without artificial delay
       await sock.sendPresenceUpdate('paused', fromJid).catch(() => {});
-
-      await supabase.from('chat_messages').insert({
-        user_id: userId, conversation_id: conversationId, role: 'assistant', content: finalReply, channel: 'whatsapp', metadata: { whatsapp_phone: fromPhone, whatsapp_jid: fromJid }
-      });
-      await supabase.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', conversationId);
-
       await sock.sendMessage(fromJid, { text: finalReply });
-      console.log(`📨 [User ${userId}] Sent WhatsApp reply to ${fromPhone}: ${finalReply}`);
+
+      const totalMs = Date.now() - enqueuedAt;
+      const procMs = Date.now() - startTs;
+      console.log(`📨 [User ${userId}] Replied to ${fromPhone} | total=${totalMs}ms (proc=${procMs}ms, db=${dbMs}ms, ai=${aiMs}ms, model=${executionResult?.modelUsed || 'fallback'}, tools=[${(executionResult?.toolsUsed || []).join(',')}]) | "${finalReply}"`);
+
+      // Persist assistant reply & update conversation timestamp asynchronously
+      Promise.all([
+        supabase.from('chat_messages').insert({
+          user_id: userId, conversation_id: conversationId, role: 'assistant', content: finalReply, channel: 'whatsapp', metadata: { whatsapp_phone: fromPhone, whatsapp_jid: fromJid }
+        }),
+        supabase.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', conversationId)
+      ]).catch((e) => console.error('Post-reply DB persist error:', e.message));
     } catch (err) {
       console.error('Error processing batched reply:', err);
     }
@@ -355,7 +409,6 @@ async function initBaileysClient(userId) {
       setTimeout(() => processedMsgIds.delete(msgId), 60000);
 
       const fromJid = msg.key.remoteJid;
-      // STRICT FILTER: Never process or reply to groups, communities, broadcasts, or newsletters
       if (
         !fromJid ||
         fromJid.endsWith('@g.us') ||
@@ -377,13 +430,19 @@ async function initBaileysClient(userId) {
       const body = msg.message?.conversation || msg.message?.extendedTextMessage?.text || '';
       if (!body.trim()) continue;
 
-      console.log(`💬 [User ${userId}] Incoming WhatsApp message from ${fromPhone}: "${body}"`);
+      const enqueuedAt = Date.now();
+      console.log(`💬 [User ${userId}] Incoming WhatsApp from ${fromPhone}: "${body}"`);
 
       try {
         const contactName = msg.pushName || null;
         const title = contactName ? `WhatsApp: ${contactName} (${fromPhone})` : `WhatsApp: ${fromPhone}`;
 
-        let { data: convo } = await supabase.from('conversations').select('id').eq('user_id', userId).eq('title', title).maybeSingle();
+        // Lookup/create conversation + check global auto-reply in parallel
+        const [{ data: convo }, userCtx] = await Promise.all([
+          supabase.from('conversations').select('id').eq('user_id', userId).eq('title', title).maybeSingle(),
+          getCachedUserContext()
+        ]);
+
         let conversationId;
         if (convo) {
           conversationId = convo.id;
@@ -393,30 +452,26 @@ async function initBaileysClient(userId) {
           conversationId = newConvo.id;
         }
 
-        await supabase.from('chat_messages').insert({
-          user_id: userId,
-          conversation_id: conversationId,
-          role: 'user',
-          content: body,
-          channel: 'whatsapp',
-          metadata: { whatsapp_phone: fromPhone, whatsapp_name: contactName, whatsapp_jid: fromJid }
-        });
+        // Insert incoming message + check per-conversation auto-reply in parallel
+        const [, { data: autoReplyPref }] = await Promise.all([
+          supabase.from('chat_messages').insert({
+            user_id: userId,
+            conversation_id: conversationId,
+            role: 'user',
+            content: body,
+            channel: 'whatsapp',
+            metadata: { whatsapp_phone: fromPhone, whatsapp_name: contactName, whatsapp_jid: fromJid }
+          }),
+          supabase.from('preferences').select('value').eq('user_id', userId).eq('key', `wa_auto_reply_disabled:${conversationId}`).maybeSingle()
+        ]);
 
-        const { data: globalPref } = await supabase.from('preferences').select('value').eq('user_id', userId).eq('key', 'wa_global_auto_reply_disabled').maybeSingle();
-        if (globalPref && (globalPref.value === true || globalPref.value?.disabled === true)) {
-          console.log(`🤖 Auto-reply disabled for user ${userId}.`);
-          await supabase.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', conversationId);
+        if (userCtx.globalDisabled || (autoReplyPref && (autoReplyPref.value === true || autoReplyPref.value?.disabled === true))) {
+          console.log(`🤖 Auto-reply disabled for ${conversationId}.`);
+          supabase.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', conversationId).then(() => {});
           continue;
         }
 
-        const { data: autoReplyPref } = await supabase.from('preferences').select('value').eq('user_id', userId).eq('key', `wa_auto_reply_disabled:${conversationId}`).maybeSingle();
-        if (autoReplyPref && (autoReplyPref.value === true || autoReplyPref.value?.disabled === true)) {
-          console.log(`🤖 Auto-reply disabled for convo ${conversationId}.`);
-          await supabase.from('conversations').update({ last_message_at: new Date().toISOString() }).eq('id', conversationId);
-          continue;
-        }
-
-        // Debounce & batch incoming messages for 12s (10-20s window) so rapid follow-ups are understood together
+        // Adaptive debounce: short incomplete fragments wait ~2.8s, complete thoughts ~1.6s
         const bufferKey = `${userId}:${fromJid}`;
         const existingBuffer = pendingReplyBuffers.get(bufferKey);
         if (existingBuffer?.timer) {
@@ -424,7 +479,8 @@ async function initBaileysClient(userId) {
         }
 
         const messages = existingBuffer ? [...existingBuffer.messages, body] : [body];
-        console.log(`⏳ [User ${userId}] Waiting ${REPLY_DELAY_MS / 1000}s to understand full message from ${fromPhone} (${messages.length} queued)...`);
+        const isShortFragment = body.trim().length < 18 && !/[?!.]$/.test(body.trim());
+        const debounceMs = isShortFragment ? FRAGMENT_DEBOUNCE_MS : FAST_DEBOUNCE_MS;
 
         const timer = setTimeout(async () => {
           const entry = pendingReplyBuffers.get(bufferKey);
@@ -435,15 +491,17 @@ async function initBaileysClient(userId) {
             fromPhone,
             contactName: entry.contactName,
             conversationId: entry.conversationId,
-            bufferedMessages: entry.messages
+            bufferedMessages: entry.messages,
+            enqueuedAt: entry.enqueuedAt
           });
-        }, REPLY_DELAY_MS);
+        }, debounceMs);
 
         pendingReplyBuffers.set(bufferKey, {
           timer,
           messages,
           contactName,
-          conversationId
+          conversationId,
+          enqueuedAt: existingBuffer?.enqueuedAt || enqueuedAt
         });
       } catch (err) {
         console.error('Error handling message:', err);
