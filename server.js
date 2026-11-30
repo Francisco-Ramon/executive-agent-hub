@@ -77,6 +77,58 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, uptime: process.uptime(), activeSessions: userSessions.size, ts: new Date().toISOString() });
 });
 
+app.post('/api/voice-token', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const jwt = authHeader.replace(/^Bearer\s+/i, '').trim();
+    if (!jwt) return res.status(401).json({ error: 'Unauthorized' });
+
+    const { data: userData, error: userErr } = await supabase.auth.getUser(jwt);
+    if (userErr || !userData?.user) return res.status(401).json({ error: 'Unauthorized' });
+
+    let geminiKey = process.env.GEMINI_API_KEY || '';
+    if (!geminiKey) {
+      const { data: pref } = await supabase
+        .from('preferences')
+        .select('value')
+        .eq('user_id', userData.user.id)
+        .eq('key', 'ai_providers_config')
+        .maybeSingle();
+      const userKey = pref?.value?.providers?.gemini?.apiKey;
+      if (typeof userKey === 'string' && userKey.trim().length > 0) {
+        geminiKey = userKey.trim();
+      }
+    }
+
+    if (!geminiKey) {
+      return res.status(400).json({ error: 'GEMINI_API_KEY not configured on server' });
+    }
+
+    const expireTime = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    const newSessionExpireTime = new Date(Date.now() + 2 * 60 * 1000).toISOString();
+    const tokenResp = await fetch(
+      `https://generativelanguage.googleapis.com/v1alpha/auth_tokens?key=${encodeURIComponent(geminiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uses: 1, expireTime, newSessionExpireTime })
+      }
+    );
+    const tokenJson = await tokenResp.json();
+    if (!tokenResp.ok || !tokenJson?.name) {
+      return res.status(502).json({ error: tokenJson?.error?.message || 'Failed to mint ephemeral token' });
+    }
+
+    res.json({
+      token: tokenJson.name,
+      model: 'models/gemini-2.5-flash-native-audio-preview-12-2025',
+      expiresAt: expireTime
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Voice token error' });
+  }
+});
+
 app.get('/api/whatsapp-status', (req, res) => {
   const userId = req.query.userId || DEFAULT_USER_ID;
   const session = userSessions.get(userId);
