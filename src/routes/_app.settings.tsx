@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
-import { RefreshCw, Copy, Unlink, User } from "lucide-react";
+import { RefreshCw, Copy, Unlink, User, Download } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 
 /* ── Types ── */
@@ -514,6 +514,74 @@ A: M-Pesa Till 982103, Credit Cards, and Cash on Delivery.`}
   );
 }
 
+/* ── Install App Card ── */
+function InstallAppCard() {
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [installed, setInstalled] = useState(false);
+  const [supported, setSupported] = useState(false);
+
+  useEffect(() => {
+    // Check if already installed as standalone PWA
+    if (window.matchMedia("(display-mode: standalone)").matches) {
+      setInstalled(true);
+      return;
+    }
+    // Listen for the browser's install prompt
+    const handler = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+      setSupported(true);
+    };
+    window.addEventListener("beforeinstallprompt", handler as EventListener);
+    return () => window.removeEventListener("beforeinstallprompt", handler as EventListener);
+  }, []);
+
+  async function handleInstall() {
+    if (!deferredPrompt) return;
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    if (outcome === "accepted") {
+      setInstalled(true);
+      toast.success("Mr. Cisco added to your home screen!");
+    }
+    setDeferredPrompt(null);
+  }
+
+  return (
+    <GlassCard>
+      <h3 className="font-semibold mb-3 flex items-center gap-2 text-sm text-white/90">
+        <Download className="h-4 w-4 text-blue-400" /> Add to Home Screen
+      </h3>
+      <p className="text-xs text-white/50 mb-4">
+        Install Mr. Cisco as an app on your device for quick access — works like a native app, offline ready.
+      </p>
+      {installed ? (
+        <div className="flex items-center gap-2 text-xs text-emerald-400 font-semibold">
+          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          Already installed on this device
+        </div>
+      ) : supported ? (
+        <button
+          onClick={handleInstall}
+          className="w-full text-xs py-2.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold shadow-lg hover:brightness-110 active:scale-95 transition flex items-center justify-center gap-2"
+        >
+          <Download className="h-4 w-4" />
+          Install App
+        </button>
+      ) : (
+        <div className="text-xs text-white/40 leading-relaxed">
+          <p className="mb-2">To add this app to your home screen:</p>
+          <ul className="list-disc list-inside space-y-1 text-white/50">
+            <li><strong className="text-white/70">iOS Safari:</strong> Tap Share → "Add to Home Screen"</li>
+            <li><strong className="text-white/70">Android Chrome:</strong> Tap ⋮ menu → "Add to Home screen"</li>
+            <li><strong className="text-white/70">Desktop Chrome:</strong> Click the install icon in the address bar</li>
+          </ul>
+        </div>
+      )}
+    </GlassCard>
+  );
+}
+
 /* ── Route Export ── */
 export const Route = createFileRoute("/_app/settings")({ component: SettingsPage });
 
@@ -647,7 +715,8 @@ function SettingsPage() {
     try {
       const { data: { user: u } } = await supabase.auth.getUser();
       const userIdParam = u ? `?userId=${u.id}` : "";
-      const res = await fetch(`https://executive-agent-hub-production-7f2299bc.up.railway.app/api/whatsapp-status${userIdParam}`);
+      const sep = userIdParam ? "&" : "?";
+      const res = await fetch(`https://executive-agent-hub-production-7f2299bc.up.railway.app/api/whatsapp-status${userIdParam}${sep}init=1`);
       if (res.ok) {
         const d = await res.json();
         if (d.linked) {
@@ -864,7 +933,7 @@ function SettingsPage() {
                       </div>
                     ) : waStatus?.pendingQr ? (
                       <div className="flex flex-col items-center p-3 rounded-lg bg-white/5 space-y-2">
-                        <div className="p-2 bg-white rounded-lg"><img src={`https://api.qrserver.com/v1/create-qr-code/?size=130x130&data=${encodeURIComponent(waStatus.pendingQr)}`} alt="QR" className="w-[130px] h-[130px]" /></div>
+                        <div className="p-2 bg-white rounded-lg"><img src={waStatus.pendingQr.startsWith("data:") ? waStatus.pendingQr : `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(waStatus.pendingQr)}`} alt="QR" className="w-[160px] h-[160px]" /></div>
                         <span className="text-[9px] text-white/40">Scan from WhatsApp</span>
                       </div>
                     ) : <div className="flex flex-col items-center p-4"><RefreshCw className="h-5 w-5 text-emerald-400 animate-spin" /><span className="text-[10px] text-white/40 mt-2">Starting...</span></div>
@@ -1111,7 +1180,7 @@ function SettingsPage() {
       </div>
 
       {/* Account Row */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <GlassCard>
           <h3 className="font-semibold mb-3 flex items-center gap-2 text-sm text-white/90"><User className="h-4 w-4 text-purple-400" /> Account</h3>
           <div className="text-xs space-y-2 bg-black/20 p-3 rounded-lg mb-3">
@@ -1121,6 +1190,7 @@ function SettingsPage() {
           <button onClick={() => supabase.auth.signOut()} className="w-full text-xs py-2 rounded-lg bg-red-500/10 text-red-400 border border-red-500/20 hover:bg-red-500/20 font-semibold transition">Sign Out</button>
         </GlassCard>
         <ProfileCard />
+        <InstallAppCard />
       </div>
     </div>
   );

@@ -129,9 +129,12 @@ app.post('/api/voice-token', async (req, res) => {
   }
 });
 
-app.get('/api/whatsapp-status', (req, res) => {
+app.get('/api/whatsapp-status', async (req, res) => {
   const userId = req.query.userId || DEFAULT_USER_ID;
-  const session = userSessions.get(userId);
+  let session = userSessions.get(userId);
+  if (!session && req.query.init === '1') {
+    session = await initBaileysClient(userId).catch(() => null);
+  }
   if (!session) {
     return res.json({ linked: false, authenticating: false, pendingQr: null, pairingCode: null });
   }
