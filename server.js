@@ -12,11 +12,17 @@ import {
   getIntelligentFallback
 } from './conversation-engine.js';
 import makeWASocket, {
-  useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
+  Browsers,
   delay
 } from '@whiskeysockets/baileys';
+import {
+  useSupabaseAuthState,
+  hasSupabaseAuthCreds,
+  clearSupabaseAuthState
+} from './supabase-auth-state.js';
 import pino from 'pino';
 import { createClient } from '@supabase/supabase-js';
 import fs from 'fs';
@@ -169,6 +175,7 @@ app.post('/api/request-pairing-code', async (req, res) => {
     if (fs.existsSync(userAuthDir)) {
       fs.rmSync(userAuthDir, { recursive: true, force: true });
     }
+    await clearSupabaseAuthState(supabase, uid);
 
     const session = await initBaileysClient(uid);
     await delay(3000);
@@ -195,6 +202,7 @@ app.post('/api/reset-session', async (req, res) => {
   if (fs.existsSync(userAuthDir)) {
     fs.rmSync(userAuthDir, { recursive: true, force: true });
   }
+  await clearSupabaseAuthState(supabase, uid);
   res.json({ ok: true, message: 'Session reset successfully' });
 });
 
@@ -235,11 +243,15 @@ app.post('/api/send-message', async (req, res) => {
 async function initBaileysClient(userId) {
   if (userSessions.has(userId)) return userSessions.get(userId);
 
-  const userAuthDir = path.join(SESSION_DIR, `session-${userId}`);
-  if (!fs.existsSync(userAuthDir)) fs.mkdirSync(userAuthDir, { recursive: true });
-
-  const { state: authState, saveCreds } = await useMultiFileAuthState(userAuthDir);
-  const { version } = await fetchLatestBaileysVersion();
+  const { state: authState, saveCreds } = await useSupabaseAuthState(supabase, userId);
+  let version;
+  try {
+    const waWeb = await fetchLatestWaWebVersion({});
+    version = waWeb.version;
+  } catch {
+    const fallback = await fetchLatestBaileysVersion();
+    version = fallback.version;
+  }
 
   const state = { ready: false, authenticating: false, phone: null, name: null, pendingQr: null, pairingCode: null };
 
@@ -248,7 +260,7 @@ async function initBaileysClient(userId) {
     auth: authState,
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
-    browser: ['Ubuntu', 'Chrome', '20.0.04']
+    browser: Browsers.ubuntu('Chrome')
   });
 
   const sessionObj = { sock, state, saveCreds };
@@ -298,7 +310,7 @@ async function initBaileysClient(userId) {
       if (shouldReconnect) {
         setTimeout(() => initBaileysClient(userId), isRestartRequired ? 500 : 5000);
       } else {
-        if (fs.existsSync(userAuthDir)) fs.rmSync(userAuthDir, { recursive: true, force: true });
+        await clearSupabaseAuthState(supabase, userId);
       }
     }
   });
@@ -572,14 +584,13 @@ async function initBaileysClient(userId) {
   return sessionObj;
 }
 
-// Auto-start Baileys client on boot if session credentials exist
-setTimeout(() => {
-  const userAuthDir = path.join(SESSION_DIR, `session-${DEFAULT_USER_ID}`);
-  if (fs.existsSync(userAuthDir) && fs.existsSync(path.join(userAuthDir, 'creds.json'))) {
-    console.log(`🚀 Auto-starting Baileys client for ${DEFAULT_USER_ID} from existing credentials...`);
+// Auto-start Baileys client on boot if session credentials exist in Supabase
+setTimeout(async () => {
+  if (await hasSupabaseAuthCreds(supabase, DEFAULT_USER_ID)) {
+    console.log(`🚀 Auto-starting Baileys client for ${DEFAULT_USER_ID} from Supabase credentials...`);
     initBaileysClient(DEFAULT_USER_ID);
   }
-}, 3000);
+}, 2500);
 
 function detectLanguage(text) {
   if (!text) return 'English';
