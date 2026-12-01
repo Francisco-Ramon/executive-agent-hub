@@ -150,7 +150,10 @@ app.post('/api/request-pairing-code', async (req, res) => {
   if (!phoneNumber) {
     return res.status(400).json({ ok: false, error: 'Phone number is required' });
   }
-  const cleanPhone = phoneNumber.replace(/\D/g, '');
+  let cleanPhone = phoneNumber.replace(/\D/g, '');
+  if (cleanPhone.startsWith('0') && cleanPhone.length >= 9 && cleanPhone.length <= 10) {
+    cleanPhone = '254' + cleanPhone.slice(1);
+  }
   console.log(`📱 Requesting Baileys pairing code for user ${uid}, phone: ${cleanPhone}`);
 
   try {
@@ -283,12 +286,14 @@ async function initBaileysClient(userId) {
     } else if (connection === 'close') {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+      const isRestartRequired = statusCode === DisconnectReason.restartRequired || statusCode === 515;
       console.log(`⚠️ Baileys connection closed. Status: ${statusCode}. Reconnecting: ${shouldReconnect}`);
       state.ready = false;
+      state.authenticating = isRestartRequired;
       state.pendingQr = null;
       userSessions.delete(userId);
       if (shouldReconnect) {
-        setTimeout(() => initBaileysClient(userId), 5000);
+        setTimeout(() => initBaileysClient(userId), isRestartRequired ? 500 : 5000);
       } else {
         if (fs.existsSync(userAuthDir)) fs.rmSync(userAuthDir, { recursive: true, force: true });
       }
