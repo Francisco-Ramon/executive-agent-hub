@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { Bot, Download, Home, Keyboard, Mic, Settings, Square } from "lucide-react";
+import { Bot, Check, Copy, Download, ExternalLink, Home, Keyboard, Mic, Settings, Square, X } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import logo from "@/assets/mr-cisco-logo.png";
 
@@ -15,6 +15,8 @@ export function VoiceAssistantView({ standalone = false }: VoiceAssistantViewPro
   const [status, setStatus] = useState<"idle" | "connecting" | "listening" | "speaking" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
@@ -33,10 +35,22 @@ export function VoiceAssistantView({ standalone = false }: VoiceAssistantViewPro
   }, []);
 
   async function handleInstall() {
-    if (!installPrompt) return;
-    await installPrompt.prompt();
-    await installPrompt.userChoice;
-    setInstallPrompt(null);
+    if (installPrompt) {
+      await installPrompt.prompt();
+      await installPrompt.userChoice;
+      setInstallPrompt(null);
+      setShowInstallHelp(false);
+      return;
+    }
+    setShowInstallHelp((v) => !v);
+  }
+
+  function copyLiveUrl() {
+    const url = `${window.location.origin}/live`;
+    navigator.clipboard?.writeText(url).then(() => {
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    }).catch(() => {});
   }
 
   function stopVoice() {
@@ -293,15 +307,24 @@ export function VoiceAssistantView({ standalone = false }: VoiceAssistantViewPro
             </div>
           </div>
         </div>
-        <div className="flex items-center gap-1">
-          {standalone && installPrompt && (
+        <div className="flex items-center gap-1.5">
+          {!standalone ? (
+            <button
+              onClick={() => navigate({ to: "/live" })}
+              title="Open Standalone Live Sub-App"
+              className="px-2.5 py-1.5 rounded-xl bg-[#8B5CF6]/20 border border-[#8B5CF6]/50 text-[#A78BFA] hover:bg-[#8B5CF6]/30 text-xs font-medium flex items-center gap-1.5"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              Sub-App
+            </button>
+          ) : (
             <button
               onClick={handleInstall}
               title="Install Live Agent Sub-App"
               className="px-2.5 py-1.5 rounded-xl bg-[#8B5CF6]/20 border border-[#8B5CF6]/50 text-[#A78BFA] hover:bg-[#8B5CF6]/30 text-xs font-medium flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" />
-              Install
+              Install App
             </button>
           )}
           <button
@@ -313,6 +336,26 @@ export function VoiceAssistantView({ standalone = false }: VoiceAssistantViewPro
           </button>
         </div>
       </div>
+
+      {showInstallHelp && (
+        <div className="mx-auto mt-3 w-full max-w-md rounded-xl border border-[#8B5CF6]/40 bg-[#141222] p-3.5 text-xs text-slate-300">
+          <div className="flex items-center justify-between font-semibold text-white mb-1.5">
+            <span>Install Cisco Live on your device</span>
+            <button onClick={() => setShowInstallHelp(false)} className="text-slate-400 hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="mb-1"><strong>Laptop (Chrome / Edge):</strong> Click the install icon in the address bar, or open menu <strong>⋮ / ⋯</strong> → <strong>Install page as app</strong>.</p>
+          <p className="mb-2.5"><strong>Phone (Android Chrome):</strong> Tap <strong>⋮</strong> → <strong>Add to Home screen</strong> → <strong>Install</strong>.</p>
+          <button
+            onClick={copyLiveUrl}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#8B5CF6]/20 border border-[#8B5CF6]/50 px-2.5 py-1 text-[11px] font-medium text-[#A78BFA] hover:bg-[#8B5CF6]/30"
+          >
+            {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+            {copiedLink ? "Copied /live link" : "Copy /live link"}
+          </button>
+        </div>
+      )}
 
       {/* Center Glowing Orb & Waveforms */}
       <div className="flex flex-col items-center my-8">
