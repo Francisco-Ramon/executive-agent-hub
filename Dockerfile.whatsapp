@@ -25,7 +25,7 @@ COPY package*.json ./
 RUN npm install --omit=dev 2>/dev/null || npm install
 
 # Copy the bot server, cognitive engine, credentials, and .env
-COPY server.js conversation-engine.js ./
+COPY server.js conversation-engine.js supabase-auth-state.js ./
 COPY .env* ./
 COPY .baileys_auth ./.baileys_auth
 
