@@ -9,18 +9,27 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
+import { Route as LiveRouteImport } from './routes/live'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app.index'
 import { Route as AppWhatsappRouteImport } from './routes/_app.whatsapp'
+import { Route as AppVoiceRouteImport } from './routes/_app.voice'
 import { Route as AppTasksRouteImport } from './routes/_app.tasks'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
 import { Route as AppReadingRouteImport } from './routes/_app.reading'
+import { Route as AppPhoneRouteImport } from './routes/_app.phone'
+import { Route as AppNotificationsRouteImport } from './routes/_app.notifications'
 import { Route as AppInsightsRouteImport } from './routes/_app.insights'
 import { Route as AppInboxRouteImport } from './routes/_app.inbox'
 import { Route as AppCalendarRouteImport } from './routes/_app.calendar'
 import { Route as AppAssistantRouteImport } from './routes/_app.assistant'
 
+const LiveRoute = LiveRouteImport.update({
+  id: '/live',
+  path: '/live',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthRoute = AuthRouteImport.update({
   id: '/auth',
   path: '/auth',
@@ -40,6 +49,11 @@ const AppWhatsappRoute = AppWhatsappRouteImport.update({
   path: '/whatsapp',
   getParentRoute: () => AppRoute,
 } as any)
+const AppVoiceRoute = AppVoiceRouteImport.update({
+  id: '/voice',
+  path: '/voice',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppTasksRoute = AppTasksRouteImport.update({
   id: '/tasks',
   path: '/tasks',
@@ -53,6 +67,16 @@ const AppSettingsRoute = AppSettingsRouteImport.update({
 const AppReadingRoute = AppReadingRouteImport.update({
   id: '/reading',
   path: '/reading',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppPhoneRoute = AppPhoneRouteImport.update({
+  id: '/phone',
+  path: '/phone',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppNotificationsRoute = AppNotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
   getParentRoute: () => AppRoute,
 } as any)
 const AppInsightsRoute = AppInsightsRouteImport.update({
@@ -79,24 +103,32 @@ const AppAssistantRoute = AppAssistantRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/auth': typeof AuthRoute
+  '/live': typeof LiveRoute
   '/assistant': typeof AppAssistantRoute
   '/calendar': typeof AppCalendarRoute
   '/inbox': typeof AppInboxRoute
   '/insights': typeof AppInsightsRoute
+  '/notifications': typeof AppNotificationsRoute
+  '/phone': typeof AppPhoneRoute
   '/reading': typeof AppReadingRoute
   '/settings': typeof AppSettingsRoute
   '/tasks': typeof AppTasksRoute
+  '/voice': typeof AppVoiceRoute
   '/whatsapp': typeof AppWhatsappRoute
 }
 export interface FileRoutesByTo {
   '/auth': typeof AuthRoute
+  '/live': typeof LiveRoute
   '/assistant': typeof AppAssistantRoute
   '/calendar': typeof AppCalendarRoute
   '/inbox': typeof AppInboxRoute
   '/insights': typeof AppInsightsRoute
+  '/notifications': typeof AppNotificationsRoute
+  '/phone': typeof AppPhoneRoute
   '/reading': typeof AppReadingRoute
   '/settings': typeof AppSettingsRoute
   '/tasks': typeof AppTasksRoute
+  '/voice': typeof AppVoiceRoute
   '/whatsapp': typeof AppWhatsappRoute
   '/': typeof AppIndexRoute
 }
@@ -104,13 +136,17 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_app': typeof AppRouteWithChildren
   '/auth': typeof AuthRoute
+  '/live': typeof LiveRoute
   '/_app/assistant': typeof AppAssistantRoute
   '/_app/calendar': typeof AppCalendarRoute
   '/_app/inbox': typeof AppInboxRoute
   '/_app/insights': typeof AppInsightsRoute
+  '/_app/notifications': typeof AppNotificationsRoute
+  '/_app/phone': typeof AppPhoneRoute
   '/_app/reading': typeof AppReadingRoute
   '/_app/settings': typeof AppSettingsRoute
   '/_app/tasks': typeof AppTasksRoute
+  '/_app/voice': typeof AppVoiceRoute
   '/_app/whatsapp': typeof AppWhatsappRoute
   '/_app/': typeof AppIndexRoute
 }
@@ -119,37 +155,49 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/auth'
+    | '/live'
     | '/assistant'
     | '/calendar'
     | '/inbox'
     | '/insights'
+    | '/notifications'
+    | '/phone'
     | '/reading'
     | '/settings'
     | '/tasks'
+    | '/voice'
     | '/whatsapp'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/auth'
+    | '/live'
     | '/assistant'
     | '/calendar'
     | '/inbox'
     | '/insights'
+    | '/notifications'
+    | '/phone'
     | '/reading'
     | '/settings'
     | '/tasks'
+    | '/voice'
     | '/whatsapp'
     | '/'
   id:
     | '__root__'
     | '/_app'
     | '/auth'
+    | '/live'
     | '/_app/assistant'
     | '/_app/calendar'
     | '/_app/inbox'
     | '/_app/insights'
+    | '/_app/notifications'
+    | '/_app/phone'
     | '/_app/reading'
     | '/_app/settings'
     | '/_app/tasks'
+    | '/_app/voice'
     | '/_app/whatsapp'
     | '/_app/'
   fileRoutesById: FileRoutesById
@@ -157,10 +205,18 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   AppRoute: typeof AppRouteWithChildren
   AuthRoute: typeof AuthRoute
+  LiveRoute: typeof LiveRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
+    '/live': {
+      id: '/live'
+      path: '/live'
+      fullPath: '/live'
+      preLoaderRoute: typeof LiveRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/auth': {
       id: '/auth'
       path: '/auth'
@@ -189,6 +245,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppWhatsappRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/voice': {
+      id: '/_app/voice'
+      path: '/voice'
+      fullPath: '/voice'
+      preLoaderRoute: typeof AppVoiceRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/tasks': {
       id: '/_app/tasks'
       path: '/tasks'
@@ -208,6 +271,20 @@ declare module '@tanstack/react-router' {
       path: '/reading'
       fullPath: '/reading'
       preLoaderRoute: typeof AppReadingRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/phone': {
+      id: '/_app/phone'
+      path: '/phone'
+      fullPath: '/phone'
+      preLoaderRoute: typeof AppPhoneRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/notifications': {
+      id: '/_app/notifications'
+      path: '/notifications'
+      fullPath: '/notifications'
+      preLoaderRoute: typeof AppNotificationsRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/insights': {
@@ -246,9 +323,12 @@ interface AppRouteChildren {
   AppCalendarRoute: typeof AppCalendarRoute
   AppInboxRoute: typeof AppInboxRoute
   AppInsightsRoute: typeof AppInsightsRoute
+  AppNotificationsRoute: typeof AppNotificationsRoute
+  AppPhoneRoute: typeof AppPhoneRoute
   AppReadingRoute: typeof AppReadingRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppTasksRoute: typeof AppTasksRoute
+  AppVoiceRoute: typeof AppVoiceRoute
   AppWhatsappRoute: typeof AppWhatsappRoute
   AppIndexRoute: typeof AppIndexRoute
 }
@@ -258,9 +338,12 @@ const AppRouteChildren: AppRouteChildren = {
   AppCalendarRoute: AppCalendarRoute,
   AppInboxRoute: AppInboxRoute,
   AppInsightsRoute: AppInsightsRoute,
+  AppNotificationsRoute: AppNotificationsRoute,
+  AppPhoneRoute: AppPhoneRoute,
   AppReadingRoute: AppReadingRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppTasksRoute: AppTasksRoute,
+  AppVoiceRoute: AppVoiceRoute,
   AppWhatsappRoute: AppWhatsappRoute,
   AppIndexRoute: AppIndexRoute,
 }
@@ -270,6 +353,7 @@ const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)
 const rootRouteChildren: RootRouteChildren = {
   AppRoute: AppRouteWithChildren,
   AuthRoute: AuthRoute,
+  LiveRoute: LiveRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
